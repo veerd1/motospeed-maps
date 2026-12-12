@@ -1,0 +1,42 @@
+# Builds the gauge's road map from OpenStreetMap once a day and publishes it as the "latest" release.
+# Change the area below (south, west, north, east in degrees) to cover where you ride.
+name: Build map
+on:
+  schedule:
+    - cron: "30 11 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  SOUTH: "32.5"
+  WEST: "-97.7"
+  NORTH: "33.2"
+  EAST: "-96.5"
+  SOURCE: https://download.geofabrik.de/north-america/us/texas-latest.osm.pbf
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y g++ zlib1g-dev
+      - name: Download the Texas data (once a day, as Geofabrik asks)
+        run: |
+          curl -sSL --retry 3 -D headers.txt -o texas.osm.pbf "$SOURCE"
+          grep -i '^last-modified' headers.txt | tail -1 | tr -d '\r' | sed 's/^[^:]*: //' > data-date.txt
+          cat data-date.txt; ls -l texas.osm.pbf
+      - name: Build the converter
+        run: g++ -O2 -std=c++17 -o osm2map osm2map.cpp -lz
+      - name: Make the map
+        run: |
+          ./osm2map texas.osm.pbf osm.map "$SOUTH" "$WEST" "$NORTH" "$EAST"
+          ls -l osm.map
+          printf '%s\n' "$(cat data-date.txt)" > version.txt
+          printf 'area %s %s %s %s\n' "$SOUTH" "$WEST" "$NORTH" "$EAST" >> version.txt
+          printf 'bytes %s\n' "$(stat -c %s osm.map)" >> version.txt
+      - name: Publish as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest map" --notes "Road map for the gauge. Map data (c) OpenStreetMap contributors, ODbL 1.0."
+          gh release upload latest osm.map version.txt --clobber
