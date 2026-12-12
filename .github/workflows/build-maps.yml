@@ -1,0 +1,46 @@
+# Builds the gauge's road maps from OpenStreetMap once a day and publishes them on the "latest" release:
+# one <name>.map per area in areas.conf, plus areas.txt listing them. To add or change an area, edit areas.conf
+# (name south west north east, in degrees) and run this workflow from the Actions tab.
+name: Build maps
+on:
+  schedule:
+    - cron: "30 11 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  SOURCE: https://download.geofabrik.de/north-america/us/texas-latest.osm.pbf
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y g++ zlib1g-dev
+      - name: Download the Texas data (once a day, as Geofabrik asks)
+        run: |
+          curl -sSL --retry 3 -D headers.txt -o texas.osm.pbf "$SOURCE"
+          grep -i '^last-modified' headers.txt | tail -1 | tr -d '\r' | sed 's/^[^:]*: //' > data-date.txt
+          cat data-date.txt; ls -l texas.osm.pbf
+      - name: Build the converter
+        run: g++ -O2 -std=c++17 -o osm2map osm2map.cpp -lz
+      - name: Make the maps
+        run: |
+          mkdir out
+          : > out/areas.txt
+          grep -v '^#' areas.conf | grep -v '^[[:space:]]*$' | while read -r name s w n e; do
+            ./osm2map texas.osm.pbf "out/$name.map" "$s" "$w" "$n" "$e"
+            printf '%s %s %s %s %s %s %s\n' "$name" "$s" "$w" "$n" "$e" "$(stat -c %s "out/$name.map")" "$(cat data-date.txt)" >> out/areas.txt
+          done
+          cat out/areas.txt; ls -l out
+      - name: Publish as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest maps" --notes "Road maps for the gauge. Map data (c) OpenStreetMap contributors, ODbL 1.0."
+          gh release upload latest out/*.map out/areas.txt --clobber
+          # remove files of areas that are no longer in the list (and the single-map files of the first version)
+          keep=" $(cd out && ls | tr '\n' ' ')"
+          for a in $(gh release view latest --json assets -q '.assets[].name'); do
+            case "$keep" in *" $a "*) ;; *) gh release delete-asset latest "$a" --yes ;; esac
+          done
